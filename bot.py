@@ -57,6 +57,43 @@ class UserStates(StatesGroup):
     get_screenshot = State()
     get_video = State()
 
+# ===================== ФУНКЦИИ =====================
+
+async def check_subscription(user_id: int) -> bool:
+    """Проверка подписки на канал"""
+    try:
+        member = await bot.get_chat_member(chat_id=CHANNEL_ID, user_id=user_id)
+        return member.status in ["creator", "administrator", "member"]
+    except Exception:
+        return False
+
+def check_multiaccount(tg_id: int, platform_id: str) -> bool:
+    """Проверка на мультиаккаунт"""
+    if not os.path.exists(DB_FILE):
+        return False
+    try:
+        with open(DB_FILE, "r", encoding="utf-8") as f:
+            for line in f:
+                if not line.strip():
+                    continue
+                parts = line.strip().split("|")
+                if len(parts) != 2:
+                    continue
+                saved_tg, saved_platform = parts
+                if str(tg_id) == saved_tg or platform_id.strip().lower() == saved_platform.strip().lower():
+                    return True
+    except Exception:
+        return False
+    return False
+
+def save_user(tg_id: int, platform_id: str):
+    """Сохранение пользователя"""
+    try:
+        with open(DB_FILE, "a", encoding="utf-8") as f:
+            f.write(f"{tg_id}|{platform_id.strip().lower()}\n")
+    except Exception as e:
+        logger.error(f"Ошибка сохранения пользователя: {e}")
+
 # ===================== КНОПКИ ДЛЯ АДМИНА =====================
 
 def get_admin_keyboard():
@@ -68,7 +105,7 @@ def get_admin_keyboard():
         KeyboardButton(text="📊 СТАТУС РОЗЫГРЫША"),
         KeyboardButton(text="👥 УЧАСТНИКИ")
     )
-    builder.adjust(2)  # 2 кнопки в ряд
+    builder.adjust(2)
     return builder.as_markup(resize_keyboard=True)
 
 def get_cancel_keyboard():
@@ -77,11 +114,48 @@ def get_cancel_keyboard():
     builder.add(KeyboardButton(text="❌ ОТМЕНА"))
     return builder.as_markup(resize_keyboard=True)
 
+# ===================== ОБРАБОТЧИК /start =====================
+
+@dp.message(CommandStart())
+async def cmd_start(message: types.Message):
+    """Приветственное сообщение при старте"""
+    user_id = message.from_user.id
+    
+    # Если это админ - показываем админ-панель
+    if user_id == ADMIN_ID:
+        await message.answer(
+            f"👋 Привет, Админ!\n\n"
+            f"🤖 Бот для розыгрышей заносов\n"
+            f"📢 Канал: {CHANNEL_LINK}\n\n"
+            f"Используй кнопки для управления:",
+            reply_markup=get_admin_keyboard()
+        )
+        return
+    
+    # Если есть активный розыгрыш - отправляем в него
+    if GIVEAWAY["active"]:
+        await message.answer(
+            f"🎰 Активный розыгрыш!\n"
+            f"🏢 Платформа: {GIVEAWAY['platform']}\n"
+            f"🎰 Слот: {GIVEAWAY['slot']}\n\n"
+            f"Чтобы участвовать, нажми кнопку ниже в посте канала.",
+            reply_markup=types.ReplyKeyboardRemove()
+        )
+        return
+    
+    # Если нет активного розыгрыша
+    await message.answer(
+        f"👋 Привет, {message.from_user.first_name}!\n\n"
+        f"🤖 Это бот для участия в розыгрышах заносов.\n"
+        f"📢 Подпишись на канал: {CHANNEL_LINK}\n\n"
+        f"🔔 Когда начнется новый розыгрыш - ты узнаешь первым!",
+        reply_markup=types.ReplyKeyboardRemove()
+    )
+
 # ===================== ОБРАБОТЧИКИ ДЛЯ АДМИНА =====================
 
 @dp.message(F.text == "🚀 ЗАПУСТИТЬ РОЗЫГРЫШ")
 async def start_giveaway_button(message: types.Message, state: FSMContext):
-    """Кнопка запуска розыгрыша"""
     if message.from_user.id != ADMIN_ID:
         await message.answer("❌ У вас нет прав!")
         return
@@ -99,7 +173,6 @@ async def start_giveaway_button(message: types.Message, state: FSMContext):
 
 @dp.message(F.text == "⏹ ОСТАНОВИТЬ РОЗЫГРЫШ")
 async def stop_giveaway_button(message: types.Message):
-    """Кнопка остановки розыгрыша"""
     if message.from_user.id != ADMIN_ID:
         await message.answer("❌ У вас нет прав!")
         return
@@ -114,7 +187,6 @@ async def stop_giveaway_button(message: types.Message):
         await message.answer("🛑 Розыгрыш остановлен. Участников не было.", reply_markup=get_admin_keyboard())
         return
     
-    # Показываем список участников для назначения мест
     await message.answer(
         "🛑 Розыгрыш остановлен!\n\n"
         "Теперь нужно распределить места. Выбери игрока:",
@@ -133,7 +205,6 @@ async def stop_giveaway_button(message: types.Message):
 
 @dp.message(F.text == "📊 СТАТУС РОЗЫГРЫША")
 async def status_giveaway_button(message: types.Message):
-    """Кнопка статуса розыгрыша"""
     if message.from_user.id != ADMIN_ID:
         await message.answer("❌ У вас нет прав!")
         return
@@ -167,7 +238,6 @@ async def status_giveaway_button(message: types.Message):
 
 @dp.message(F.text == "👥 УЧАСТНИКИ")
 async def participants_button(message: types.Message):
-    """Кнопка просмотра участников"""
     if message.from_user.id != ADMIN_ID:
         await message.answer("❌ У вас нет прав!")
         return
@@ -185,7 +255,6 @@ async def participants_button(message: types.Message):
 
 @dp.message(F.text == "❌ ОТМЕНА")
 async def cancel_button(message: types.Message, state: FSMContext):
-    """Кнопка отмены"""
     await state.clear()
     await message.answer(
         "❌ Действие отменено!",
@@ -256,7 +325,6 @@ async def adm_prize(message: types.Message, state: FSMContext):
     
     await state.update_data(prize=int(message.text))
     
-    # Кнопки для выбора длительности
     builder = InlineKeyboardBuilder()
     builder.add(
         types.InlineKeyboardButton(text="⏰ 1 час", callback_data="duration_1h"),
@@ -307,12 +375,10 @@ async def adm_duration(callback: types.CallbackQuery, state: FSMContext):
         "end_time": end
     })
     
-    # Очищаем участников и базу
     PARTICIPANTS.clear()
     if os.path.exists(DB_FILE):
         os.remove(DB_FILE)
     
-    # Пост в канал
     post = (
         f"🔥 <b>НОВЫЙ РОЗЫГРЫШ ЗАНОСОВ!</b> 🔥\n\n"
         f"🏢 <b>Платформа:</b> {GIVEAWAY['platform']}\n"
@@ -338,7 +404,8 @@ async def adm_duration(callback: types.CallbackQuery, state: FSMContext):
             parse_mode="HTML"
         )
         
-        await callback.message.edit_text(
+        # ОТПРАВЛЯЕМ НОВОЕ СООБЩЕНИЕ вместо edit_text
+        await callback.message.answer(
             f"✅ Розыгрыш успешно запущен!\n\n"
             f"📊 Статистика:\n"
             f"🏢 Платформа: {GIVEAWAY['platform']}\n"
@@ -359,7 +426,7 @@ async def adm_duration(callback: types.CallbackQuery, state: FSMContext):
         
     except Exception as e:
         logger.error(f"Ошибка отправки: {e}")
-        await callback.message.edit_text(
+        await callback.message.answer(
             f"❌ Ошибка отправки в канал!\n{e}",
             reply_markup=get_admin_keyboard()
         )
@@ -411,7 +478,6 @@ async def save_place(callback: types.CallbackQuery):
         _, user_id, place = callback.data.split("_")
         PARTICIPANTS[user_id]["final_place"] = int(place)
         
-        # Обновляем список участников
         builder = InlineKeyboardBuilder()
         for tg_id, info in PARTICIPANTS.items():
             status = f" -> {info['final_place']} место" if "final_place" in info else ""
@@ -443,7 +509,6 @@ async def publish_to_channel(callback: types.CallbackQuery):
         await callback.answer("❌ У вас нет прав!", show_alert=True)
         return
     
-    # Собираем результаты
     results = {}
     for tg_id, info in PARTICIPANTS.items():
         if "final_place" in info:
@@ -456,7 +521,6 @@ async def publish_to_channel(callback: types.CallbackQuery):
         await callback.answer("❌ Места не назначены!", show_alert=True)
         return
     
-    # Формируем пост
     results_text = (
         f"🏆 <b>ИТОГИ РОЗЫГРЫША ЗАНОСОВ!</b> 🏆\n\n"
         f"🏢 Платформа: {GIVEAWAY['platform']}\n"
@@ -472,7 +536,6 @@ async def publish_to_channel(callback: types.CallbackQuery):
     results_text += f"\n🎉 <b>Поздравляем победителей!</b>"
     
     try:
-        # Отправляем в канал
         await bot.send_message(
             chat_id=CHANNEL_ID,
             text=results_text,
@@ -481,11 +544,14 @@ async def publish_to_channel(callback: types.CallbackQuery):
         
         await callback.message.edit_text(
             f"✅ Итоги опубликованы в канале!\n\n{results_text}",
-            parse_mode="HTML",
-            reply_markup=get_admin_keyboard()
+            parse_mode="HTML"
         )
         
         PARTICIPANTS.clear()
+        await callback.message.answer(
+            "🏁 Розыгрыш завершен!",
+            reply_markup=get_admin_keyboard()
+        )
         
     except Exception as e:
         logger.error(f"Ошибка публикации: {e}")
@@ -495,19 +561,23 @@ async def publish_to_channel(callback: types.CallbackQuery):
 
 # ===================== УЧАСТИЕ В РОЗЫГРЫШЕ =====================
 
+@dp.message(F.text == "❌ Отмена")
+async def cancel_user_participation(message: types.Message, state: FSMContext):
+    await state.clear()
+    await message.answer("❌ Участие отменено!", reply_markup=types.ReplyKeyboardRemove())
+
 @dp.message(CommandStart())
-async def cmd_start(message: types.Message, state: FSMContext):
+async def cmd_start_participation(message: types.Message, state: FSMContext):
+    """Участие в розыгрыше через /start go"""
     await state.clear()
     
+    # Проверяем активность розыгрыша
     if not GIVEAWAY["active"] or (GIVEAWAY["end_time"] and datetime.now() > GIVEAWAY["end_time"]):
         GIVEAWAY["active"] = False
-        await message.answer(
-            "❌ Активных конкурсов сейчас нет.\n"
-            "Подпишись на канал и следи за новостями!",
-            reply_markup=get_admin_keyboard() if message.from_user.id == ADMIN_ID else None
-        )
+        await message.answer("❌ Активных конкурсов сейчас нет.")
         return
     
+    # Проверяем подписку
     if not await check_subscription(message.from_user.id):
         kb = InlineKeyboardBuilder()
         kb.add(
@@ -519,18 +589,20 @@ async def cmd_start(message: types.Message, state: FSMContext):
             "👇 Подпишись и нажми 'Проверить':",
             reply_markup=kb.as_markup()
         )
-    else:
-        await message.answer(
-            f"🎰 Розыгрыш для: <b>{GIVEAWAY['platform']}</b>\n"
-            f"🎰 Слот: <b>{GIVEAWAY['slot']}</b>\n\n"
-            f"📝 Введи свой <b>ID аккаунта</b> на платформе:",
-            parse_mode="HTML",
-            reply_markup=ReplyKeyboardMarkup(
-                keyboard=[[KeyboardButton(text="❌ Отмена")]],
-                resize_keyboard=True
-            )
+        return
+    
+    # Начинаем сбор данных
+    await message.answer(
+        f"🎰 Розыгрыш для: <b>{GIVEAWAY['platform']}</b>\n"
+        f"🎰 Слот: <b>{GIVEAWAY['slot']}</b>\n\n"
+        f"📝 Введи свой <b>ID аккаунта</b> на платформе:",
+        parse_mode="HTML",
+        reply_markup=ReplyKeyboardMarkup(
+            keyboard=[[KeyboardButton(text="❌ Отмена")]],
+            resize_keyboard=True
         )
-        await state.set_state(UserStates.get_id)
+    )
+    await state.set_state(UserStates.get_id)
 
 @dp.callback_query(F.data == "sub_check")
 async def check_sub_callback(callback: types.CallbackQuery, state: FSMContext):
@@ -545,11 +617,6 @@ async def check_sub_callback(callback: types.CallbackQuery, state: FSMContext):
         await state.set_state(UserStates.get_id)
     else:
         await callback.answer("❌ Ты не подписался!", show_alert=True)
-
-@dp.message(F.text == "❌ Отмена", UserStates.get_id)
-async def cancel_user_participation(message: types.Message, state: FSMContext):
-    await state.clear()
-    await message.answer("❌ Участие отменено!", reply_markup=types.ReplyKeyboardRemove())
 
 @dp.message(UserStates.get_id)
 async def user_id_get(message: types.Message, state: FSMContext):
@@ -603,10 +670,7 @@ async def user_bet_get(message: types.Message, state: FSMContext):
         await state.set_state(UserStates.get_currency)
         
     except ValueError:
-        await message.answer("❌ Введи корректное число!", reply_markup=ReplyKeyboardMarkup(
-            keyboard=[[KeyboardButton(text="❌ Отмена")]],
-            resize_keyboard=True
-        ))
+        await message.answer("❌ Введи корректное число!")
 
 @dp.callback_query(UserStates.get_currency, F.data.startswith("curr_"))
 async def user_curr_get(callback: types.CallbackQuery, state: FSMContext):
@@ -632,8 +696,7 @@ async def user_win_get(message: types.Message, state: FSMContext):
         await state.update_data(win=message.text.strip())
         
         await message.answer(
-            "📸 Отправь <b>СКРИНШОТ</b> заноса\n"
-            "(где видно платформу, слот, ставку и сумму выигрыша):",
+            "📸 Отправь <b>СКРИНШОТ</b> заноса:",
             parse_mode="HTML",
             reply_markup=ReplyKeyboardMarkup(
                 keyboard=[[KeyboardButton(text="❌ Отмена")]],
@@ -647,14 +710,9 @@ async def user_win_get(message: types.Message, state: FSMContext):
 
 @dp.message(UserStates.get_screenshot, F.photo)
 async def user_scr_get(message: types.Message, state: FSMContext):
-    if message.text == "❌ Отмена":
-        await state.clear()
-        await message.answer("❌ Отменено!", reply_markup=types.ReplyKeyboardRemove())
-        return
-    
     await state.update_data(screenshot_id=message.photo[-1].file_id)
     await message.answer(
-        "🎥 Последний шаг! Отправь <b>ВИДЕО</b> или <b>РЕПЛЕЙ</b> заноса:",
+        "🎥 Отправь <b>ВИДЕО</b> или <b>РЕПЛЕЙ</b> заноса:",
         parse_mode="HTML",
         reply_markup=ReplyKeyboardMarkup(
             keyboard=[[KeyboardButton(text="❌ Отмена")]],
@@ -694,7 +752,6 @@ async def user_vid_get(message: types.Message, state: FSMContext):
         "pid": pid
     }
     
-    # Отчет для админа
     report_text = (
         f"🎯 <b>ЗАЯВКА НА КОНКУРС</b>\n\n"
         f"👤 Игрок: {message.from_user.full_name} ({username})\n"
@@ -722,8 +779,7 @@ async def user_vid_get(message: types.Message, state: FSMContext):
         )
     
     await message.answer(
-        "🎉 Спасибо за участие! Занос отправлен на проверку.\n"
-        "Результаты будут опубликованы после окончания розыгрыша.",
+        "🎉 Спасибо за участие! Занос отправлен на проверку.",
         reply_markup=types.ReplyKeyboardRemove()
     )
     await state.clear()
@@ -740,7 +796,6 @@ async def main():
     logger.info(f"Канал: {CHANNEL_ID}")
     
     try:
-        # Отправляем админу сообщение о запуске
         await bot.send_message(
             chat_id=ADMIN_ID,
             text="✅ Бот запущен!\n\n"
